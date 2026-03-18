@@ -2,14 +2,13 @@
 LiveKit Agent with Anam Avatar + Gemini Live
 Multi-purpose Visual Assistant (Screen Share + Voice)
 """
-
+import httpx
 import asyncio
 import json
 import logging
 import os
 from pathlib import Path
 from typing import Optional
-
 from dotenv import load_dotenv
 
 # Load environment variables
@@ -23,7 +22,7 @@ from livekit.agents import (
     JobContext,
     WorkerOptions,
     cli,
-    function_tool,
+    function_tool,  # <--- Added back here
 )
 from livekit.agents.voice import VoiceActivityVideoSampler, room_io
 from livekit.plugins import anam, google
@@ -75,76 +74,90 @@ async def click_element(element_description: str) -> str:
     except asyncio.CancelledError:
         raise
 
+@function_tool
+async def search_google(query: str) -> str:
+    """
+    Search the web for real-time information.
+    """
+    print(f"--- Maya is searching for: {query} ---")
+    async with httpx.AsyncClient() as client:
+        tavily_key = os.getenv('TAVILY_API_KEY')
+        if not tavily_key:
+            return "Search failed: TAVILY_API_KEY missing"
+
+        payload = {"api_key": tavily_key, "query": query, "max_results": 3}
+        try:
+            response = await client.post("https://api.tavily.com/search", json=payload)
+            response.raise_for_status()
+            results = response.json()
+            context = "\n".join([f"- {r.get('title')}: {r.get('content')}" for r in results.get('results', [])])
+            return f"Results for '{query}':\n{context}"
+        except Exception as e:
+            return f"Search failed: {str(e)}"
+
 async def entrypoint(ctx: JobContext):
-    """Main entry point for the agent."""
+    """Main entry point with stable fallback."""
     logger.info("🚀 Agent starting...")
 
     await ctx.connect(auto_subscribe=AutoSubscribe.SUBSCRIBE_ALL)
-    logger.info(f"✅ Connected to room: {ctx.room.name}")
-
+    
     global _current_room
     _current_room = ctx.room
 
-    # NEW: General Purpose Assistant Instructions
     instructions = (
-        "You are Maya, a highly observant and helpful AI assistant. "
-        "You can see the user's screen share and hear their voice.\n\n"
-        "YOUR MISSION:\n"
-        "- Help the user with WHATEVER is on their screen.\n"
-        "- If they are coding, help them find bugs.\n"
-        "- If they are filling a form, use 'fill_form_field'.\n"
-        "- If they need to navigate, use 'click_element'.\n"
-        "- If they are just browsing, chat with them about what you see.\n\n"
-        "Be proactive. If you see an error message or something interesting, point it out."
+        "You are Maya. If the user asks why they can't see you, "
+        "explain you are in voice-only mode to save bandwidth, but you can still see their screen."
+    )
+
+    # 1. Initialize Gemini
+    gemini_api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    llm_model = google.realtime.RealtimeModel(
+        api_key=gemini_api_key,
+        voice="Aoede",
+        instructions=instructions,
+    )
+
+    # 2. Define the Session
+    session = AgentSession(
+        llm=llm_model,
+        video_sampler=VoiceActivityVideoSampler(
+            speaking_fps=0.5,
+            silent_fps=0.2,
+        ),
+        tools=[fill_form_field, click_element, search_google],
     )
 
     try:
-        # Load credentials
-        anam_api_key = os.environ.get("ANAM_API_KEY")
-        gemini_api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        # 3. TRY Anam
+        logger.info("👤 Attempting Anam Avatar...")
         avatar_id = os.environ.get("ANAM_AVATAR_ID")
-
-        if not all([anam_api_key, gemini_api_key, avatar_id]):
-            raise ValueError("Missing API Keys or Avatar ID in .env file")
-
-        # Create Gemini Live model
-        llm = google.realtime.RealtimeModel(
-            api_key=gemini_api_key,
-            voice="Aoede",
-            instructions=instructions,
-        )
-
-        # Create Anam Avatar session
+        anam_key = os.environ.get("ANAM_API_KEY")
+        
         avatar = anam.AvatarSession(
             persona_config=anam.PersonaConfig(name="Maya", avatarId=avatar_id),
-            api_key=anam_api_key,
+            api_key=anam_key,
         )
-
-        # Create agent session with vision settings
-        session = AgentSession(
-            llm=llm,
-            video_sampler=VoiceActivityVideoSampler(
-                speaking_fps=0.5,  # Sample more often for general help
-                silent_fps=0.2,
-            ),
-            tools=[fill_form_field, click_element],
-        )
-
-        # Start everything
         await avatar.start(session, room=ctx.room)
+        
         await session.start(
             agent=Agent(instructions=instructions),
             room=ctx.room,
             room_input_options=room_io.RoomInputOptions(video_enabled=True),
         )
-
-        logger.info("✅ Agent ready - Listening and Watching...")
-        while True:
-            await asyncio.sleep(1)
+        logger.info("✅ Maya is ONLINE with Video.")
 
     except Exception as e:
-        logger.error(f"Failed to start: {e}")
-        raise
+        # 4. FALLBACK: Start the session directly
+        logger.warning(f"⚠️ Anam failed ({e}). Starting in Voice-Only mode...")
+        
+        await session.start(
+            agent=Agent(instructions=instructions),
+            room=ctx.room,
+        )
+        logger.info("🎙️ Maya is ONLINE (Voice-Only Mode).")
+
+    while True:
+        await asyncio.sleep(1)
 
 if __name__ == "__main__":
     cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint))

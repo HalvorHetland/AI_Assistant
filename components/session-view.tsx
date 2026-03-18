@@ -20,6 +20,7 @@ import useChatAndTranscription from '@/hooks/useChatAndTranscription';
 import { useDebugMode } from '@/hooks/useDebug';
 import type { AppConfig } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { AlertCircle, VideoOff } from 'lucide-react';
 
 function isAgentAvailable(agentState: AgentState) {
   return agentState == 'listening' || agentState == 'thinking' || agentState == 'speaking';
@@ -41,8 +42,20 @@ export const SessionView = ({
   const [chatOpen, setChatOpen] = useState(false);
   const { messages, send } = useChatAndTranscription();
   const room = useRoomContext();
+  
+  // Track listeners
   const [screenShareTrack] = useTracks([Track.Source.ScreenShare]);
   const isScreenShareActive = screenShareTrack && !screenShareTrack.publication.isMuted;
+
+  // Check for Agent Video (Anam)
+  const agentVideoTracks = useTracks(
+    [{ source: Track.Source.Camera, participantKind: 'agent' }],
+    { onlyConnected: true }
+  );
+  const isAnamVideoActive = agentVideoTracks.length > 0;
+
+  // Determine if we are in fallback mode
+  const isVoiceOnlyFallback = sessionStarted && isAgentAvailable(agentState) && !isAnamVideoActive;
 
   useDebugMode({
     enabled: process.env.NODE_ENV !== 'production',
@@ -57,15 +70,11 @@ export const SessionView = ({
     if (sessionStarted && room.state === 'connected') {
       const startScreenShare = async () => {
         try {
-          // Small delay to let the UI settle
           await new Promise((resolve) => setTimeout(resolve, 1000));
-
-          // Check if screen share is already active
           const localParticipant = room.localParticipant;
           if (!localParticipant.isScreenShareEnabled) {
             console.log('🖥️ Auto-launching screen share...');
             await localParticipant.setScreenShareEnabled(true);
-            console.log('✅ Screen share started');
           }
         } catch (error) {
           console.warn('Could not auto-start screen share:', error);
@@ -126,12 +135,9 @@ export const SessionView = ({
       inert={disabled}
       className={cn(
         'absolute inset-0 overflow-hidden opacity-0',
-        // prevent page scrollbar
-        // when !chatOpen due to 'translate-y-20'
         !chatOpen && 'max-h-full'
       )}
     >
-      {/* Browser control listener - receives commands from AI agent */}
       <BrowserControlListener />
 
       <ChatMessageView
@@ -158,22 +164,41 @@ export const SessionView = ({
       </ChatMessageView>
 
       <div className="bg-background mp-12 absolute top-0 right-0 left-0 h-32 md:h-36">
-        {/* Screen share indicator */}
-        {isScreenShareActive && (
-          <motion.div
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -20 }}
-            className="absolute top-4 left-1/2 z-10 -translate-x-1/2"
-          >
-            <div className="flex items-center gap-2 rounded-full border border-green-500 bg-green-500/10 px-4 py-2 backdrop-blur-sm">
-              <div className="h-2 w-2 animate-pulse rounded-full bg-green-500" />
-              <span className="text-sm font-medium text-green-700 dark:text-green-300">
-                Screen Sharing Active - AI can see your screen
-              </span>
-            </div>
-          </motion.div>
-        )}
+        {/* Indicators Container */}
+        <div className="flex flex-col items-center gap-2 mt-4">
+          {/* Screen share indicator */}
+          {isScreenShareActive && (
+            <motion.div
+              initial={{ opacity: 0, y: -20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+            >
+              <div className="flex items-center gap-2 rounded-full border border-green-500 bg-green-500/10 px-4 py-2 backdrop-blur-sm">
+                <div className="h-2 w-2 animate-pulse rounded-full bg-green-500" />
+                <span className="text-sm font-medium text-green-700 dark:text-green-300">
+                  Screen Sharing Active
+                </span>
+              </div>
+            </motion.div>
+          )}
+
+          {/* Voice-Only Fallback indicator */}
+          {isVoiceOnlyFallback && (
+            <motion.div
+              initial={{ opacity: 0, y: -20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+            >
+              <div className="flex items-center gap-2 rounded-full border border-amber-500 bg-amber-500/10 px-4 py-2 backdrop-blur-sm">
+                <VideoOff size={14} className="text-amber-600" />
+                <span className="text-sm font-medium text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                  Voice-Only Mode (Anam Minutes Depleted)
+                </span>
+              </div>
+            </motion.div>
+          )}
+        </div>
+
         {/* skrim */}
         <div className="from-background absolute bottom-0 left-0 h-12 w-full translate-y-full bg-gradient-to-b to-transparent" />
       </div>
@@ -220,7 +245,6 @@ export const SessionView = ({
               onSendMessage={handleSendMessage}
             />
           </div>
-          {/* skrim */}
           <div className="from-background border-background absolute top-0 left-0 h-12 w-full -translate-y-full bg-gradient-to-t to-transparent" />
         </motion.div>
       </div>
